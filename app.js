@@ -118,6 +118,10 @@ req.onupgradeneeded = () => req.result.createObjectStore("data");
 req.onerror = () => alert("无法使用本地数据库，请允许浏览器保存数据");
 req.onsuccess = () => {
   db = req.result;
+  const ringtone = db.transaction("data").objectStore("data").get("ringtone");
+  ringtone.onsuccess = () => {
+    if (ringtone.result) setTone(ringtone.result);
+  };
   let r = db.transaction("data").objectStore("data").get(1);
   r.onsuccess = () => {
     D = r.result || D;
@@ -132,6 +136,7 @@ function save() {
   render();
 }
 function go(p) {
+  if (preview) silence();
   closeBox();
   page = p;
   render();
@@ -851,10 +856,113 @@ function timeStr(s) {
 function left(t) {
   return t.end ? Math.max(0, Math.ceil((t.end - Date.now()) / 1000)) : t.left;
 }
+let tone,
+  player,
+  toneTimeout,
+  preview = false,
+  preparing = false;
+function setTone(file) {
+  silence();
+  if (player) URL.revokeObjectURL(player.src);
+  tone = file;
+  player = file ? new Audio(URL.createObjectURL(file)) : null;
+  if (player) player.onended = silence;
+}
+function silence() {
+  clearTimeout(toneTimeout);
+  document.getElementById("stopSound")?.remove();
+  if (player) {
+    player.pause();
+    player.currentTime = 0;
+  }
+  preview = false;
+}
+function unlockTone() {
+  silence();
+  if (!player) return;
+  player.play().catch(() => {});
+  player.pause();
+}
+async function sound(pre = false) {
+  if (!player) return;
+  silence();
+  preview = pre;
+  const active = player;
+  try {
+    await active.play();
+    if (active !== player || active.paused) return;
+    const stop = document.createElement("button");
+    stop.id = "stopSound";
+    stop.className = "primary";
+    stop.style.cssText =
+      "position:fixed;bottom:calc(100px + env(safe-area-inset-bottom));left:50%;translate:-50% 0;z-index:30;white-space:nowrap";
+    stop.textContent = pre ? "停止试听" : "关闭铃声";
+    stop.onclick = silence;
+    (modal.open ? modal : document.body).append(stop);
+    toneTimeout = setTimeout(silence, 15000);
+  } catch (e) {
+    if (e.name !== "AbortError")
+      tell("浏览器未允许播放，请在专注页试听并保持页面开启");
+  }
+}
+async function storeTone(file) {
+  if (preparing) return;
+  if (file?.size > 20 * 1024 * 1024) return tell("请选择小于 20 MB 的音频");
+  preparing = true;
+  try {
+    if (file) {
+      const url = URL.createObjectURL(file);
+      try {
+        await new Promise((ok, no) => {
+          const sample = new Audio();
+          const timeout = setTimeout(() => no(Error()), 12000);
+          sample.oncanplay = () => {
+            clearTimeout(timeout);
+            ok();
+          };
+          sample.onerror = () => {
+            clearTimeout(timeout);
+            no(Error());
+          };
+          sample.src = url;
+          sample.load();
+        });
+      } catch {
+        return tell("无法播放该文件，请换用本地 MP3 或 WAV 音频");
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    await new Promise((ok, no) => {
+      const tx = db.transaction("data", "readwrite");
+      tx.oncomplete = ok;
+      tx.onabort = no;
+      const store = tx.objectStore("data");
+      if (file) store.put(file, "ringtone");
+      else store.delete("ringtone");
+    });
+    setTone(file);
+    if (page === 2) render();
+    tell(file ? "铃声已保存在本机" : "已恢复静音");
+  } catch {
+    tell("保存失败，请检查设备存储空间");
+  } finally {
+    preparing = false;
+  }
+}
+function tonePanel() {
+  return panel(`<h2>${icon("music")}结束铃声</h2>
+    <strong>${tone ? esc(tone.name) : "当前静音"}</strong>
+    <div class=row><label class="btn picker">${icon("upload")}${tone ? "更换铃声" : "上传铃声"}<input type=file accept="audio/*" aria-label="上传铃声" onchange="if(this.files.length)storeTone(this.files[0]);this.value=''"></label>
+    ${tone ? btn(icon("play") + "试听", "sound(true)") + btn("移除", "storeTone(null)", "plain") : ""}</div>
+    <small>专注和休息结束时播放前 15 秒。支持本机可播放的音频，最大 20 MB。锁屏或切到后台可能无法响铃。</small>`);
+}
 function focusPage() {
   let t = D.timer;
-  return panel(
-    `<div class=center><div class=halo>${face(D.theme < 0 ? 0 : D.theme)}</div><h3>${t?.rest ? "休息一下" : "专注学习"}</h3><div class=clock>${timeStr(t ? left(t) : D.work * 60)}</div><div class=row>${t ? btn(t.end ? "暂停" : "继续", "pauseTimer()", "primary") + btn("结束", "stopTimer()") : btn("开始专注", "timer(false)", "primary") + btn("休息 " + D.rest + " 分钟", "timer(true)") + btn(icon("settings") + "时长", "duration()")}</div></div>`,
+  return (
+    panel(
+      `<div class=center><div class=halo>${face(D.theme < 0 ? 0 : D.theme)}</div><h3>${t?.rest ? "休息一下" : "专注学习"}</h3><div class=clock>${timeStr(t ? left(t) : D.work * 60)}</div><div class=row>${t ? btn(t.end ? "暂停" : "继续", "pauseTimer()", "primary") + btn("结束", "stopTimer()") : btn("开始专注", "timer(false)", "primary") + btn("休息 " + D.rest + " 分钟", "timer(true)") + btn(icon("settings") + "时长", "duration()")}</div></div>`,
+    ) + tonePanel()
   );
 }
 function duration() {
@@ -869,6 +977,7 @@ function duration() {
   );
 }
 function timer(rest) {
+  unlockTone();
   let total = (rest ? D.rest : D.work) * 60;
   D.timer = { rest, total, end: Date.now() + total * 1000 };
   save();
@@ -878,7 +987,10 @@ function pauseTimer() {
   if (t.end) {
     t.left = left(t);
     t.end = 0;
-  } else t.end = Date.now() + t.left * 1000;
+  } else {
+    unlockTone();
+    t.end = Date.now() + t.left * 1000;
+  }
   save();
 }
 function stopTimer() {
@@ -888,6 +1000,7 @@ function stopTimer() {
     D.logs.push({ d: day(), sec: s });
     if (s === t.total) D.stars++;
   }
+  if (s === t.total && (!t.end || Date.now() - t.end < 60000)) sound();
   delete D.timer;
   save();
   tell(

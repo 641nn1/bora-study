@@ -1,4 +1,4 @@
-const version = "bora-v3",
+const version = "bora-v4",
   assets = [
     "./",
     "index.html",
