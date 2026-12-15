@@ -905,12 +905,55 @@ async function sound(pre = false) {
       tell("浏览器未允许播放，请在专注页试听并保持页面开启");
   }
 }
+function toneStatus(message) {
+  const el = document.getElementById("toneStatus");
+  if (el) el.textContent = message;
+  else tell(message);
+}
 async function storeTone(file) {
-  if (preparing) return;
-  if (file?.size > 20 * 1024 * 1024) return tell("请选择小于 20 MB 的音频");
+  if (preparing) return tell("正在读取，请稍候");
+  if (file?.size > 20 * 1024 * 1024)
+    return toneStatus("文件太大，请选择不超过 20 MB 的音频");
   preparing = true;
   try {
     if (file) {
+      const ext = file.name.split(".").pop().toLowerCase();
+      const mime = {
+        mp3: "audio/mpeg",
+        wav: "audio/wav",
+        m4a: "audio/mp4",
+        aac: "audio/aac",
+        flac: "audio/flac",
+        ogg: "audio/ogg",
+        opus: "audio/ogg",
+        amr: "audio/amr",
+      };
+      if (
+        !file.size ||
+        (!file.type.startsWith("audio/") &&
+          !Object.prototype.hasOwnProperty.call(mime, ext) &&
+          file.type &&
+          file.type !== "application/octet-stream")
+      )
+        return toneStatus(
+          "请选择本地音频文件，例如 MP3、M4A 或 WAV。音乐应用的加密缓存无法使用。",
+        );
+      toneStatus("正在读取 " + file.name + "…");
+      try {
+        const bytes = await new Promise((ok, no) => {
+          const r = new FileReader();
+          r.onload = () => ok(r.result);
+          r.onerror = r.onabort = no;
+          r.readAsArrayBuffer(file);
+        });
+        file = new File([bytes], file.name, {
+          type: Object.prototype.hasOwnProperty.call(mime, ext)
+            ? mime[ext]
+            : file.type,
+        });
+      } catch {
+        return toneStatus("读取失败，请将音频保存到手机「下载」目录后重试。");
+      }
       const url = URL.createObjectURL(file);
       try {
         await new Promise((ok, no) => {
@@ -928,7 +971,7 @@ async function storeTone(file) {
           sample.load();
         });
       } catch {
-        return tell("无法播放该文件，请换用本地 MP3 或 WAV 音频");
+        return toneStatus("浏览器无法播放此文件，请换用本地 MP3 或 WAV 音频。");
       } finally {
         URL.revokeObjectURL(url);
       }
@@ -945,7 +988,7 @@ async function storeTone(file) {
     if (page === 2) render();
     tell(file ? "铃声已保存在本机" : "已恢复静音");
   } catch {
-    tell("保存失败，请检查设备存储空间");
+    toneStatus("保存失败，请检查设备存储空间");
   } finally {
     preparing = false;
   }
@@ -953,8 +996,9 @@ async function storeTone(file) {
 function tonePanel() {
   return panel(`<h2>${icon("music")}结束铃声</h2>
     <strong>${tone ? esc(tone.name) : "当前静音"}</strong>
-    <div class=row><label class="btn picker">${icon("upload")}${tone ? "更换铃声" : "上传铃声"}<input type=file accept="audio/*" aria-label="上传铃声" onchange="if(this.files.length)storeTone(this.files[0]);this.value=''"></label>
+    <div class=row><label class="btn picker">${icon("folder-open")}${tone ? "更换铃声" : "从文件选择铃声"}<input type=file aria-label="上传铃声" onchange="if(this.files.length)storeTone(this.files[0]);this.value=''"></label>
     ${tone ? btn(icon("play") + "试听", "sound(true)") + btn("移除", "storeTone(null)", "plain") : ""}</div>
+    <div id="toneStatus" role="status" aria-live="polite">在系统弹窗点「文件」，再从「音频」或「下载」选择 MP3、M4A 或 WAV。</div>
     <small>专注和休息结束时播放前 15 秒。支持本机可播放的音频，最大 20 MB。锁屏或切到后台可能无法响铃。</small>`);
 }
 function focusPage() {
